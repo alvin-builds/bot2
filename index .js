@@ -6,16 +6,15 @@ const {
   fetchLatestBaileysVersion
 } = require('@whiskeysockets/baileys');
 const pino = require('pino');
-const qrcode = require('qrcode-terminal');
 
 // ---------- CONFIG ----------
 const KEEP_ONLINE_MS = 10 * 1000;
 const AUTO_VIEW_STATUS = true;
 const AUTH_DIR = './auth_info';
+const PHONE_NUMBER = '254708795319'; // your number, no +
 const FRIENDLY_EMOJIS = ['🎅', '💎', '❤️', '🔥', '✨'];
 // ----------------------------
 
-// --- HTTP server for Render ---
 const PORT = process.env.PORT || 10000;
 http.createServer((req, res) => {
   res.writeHead(200);
@@ -39,21 +38,27 @@ async function startBot() {
 
   sock.ev.on('creds.update', saveCreds);
 
-  sock.ev.on('connection.update', (update) => {
-    const { connection, lastDisconnect, qr } = update;
+  // Pairing code only (no QR)
+  if (!sock.authState.creds.registered) {
+    setTimeout(async () => {
+      try {
+        const code = await sock.requestPairingCode(PHONE_NUMBER);
+        console.log('PAIRING CODE:', code);
+      } catch (e) {
+        console.error('Pairing error:', e.message);
+      }
+    }, 3000);
+  }
 
-    // Render QR in logs so you can scan
-    if (qr) {
-      console.log('SCAN THIS QR CODE:');
-      qrcode.generate(qr, { small: true });
-    }
+  sock.ev.on('connection.update', (update) => {
+    const { connection, lastDisconnect } = update;
 
     if (connection === 'close') {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
       console.log('Connection closed. Reconnecting:', shouldReconnect);
       if (shouldReconnect) startBot();
-      else console.log('Logged out — delete auth_info and re-scan QR.');
+      else console.log('Logged out — delete auth_info and re-pair.');
     } else if (connection === 'open') {
       console.log('✅ Connected to WhatsApp');
       keepOnline(sock);
@@ -74,7 +79,6 @@ async function startBot() {
           const participant = msg.key.participant || msg.key.remoteJid;
           console.log('Status received from:', participant);
 
-          // 1. Mark as read
           try {
             await sock.readMessages([msg.key]);
             console.log('✅ Viewed status from', participant);
@@ -82,7 +86,6 @@ async function startBot() {
             console.error('Read error:', e.message);
           }
 
-          // 2. React with random emoji
           await new Promise((r) => setTimeout(r, 1500));
           const emoji = FRIENDLY_EMOJIS[Math.floor(Math.random() * FRIENDLY_EMOJIS.length)];
 
