@@ -17,7 +17,6 @@ const PHONE_NUMBER = '254708795319'; // your number, no +
 const FRIENDLY_EMOJIS = ['🎅', '💎', '❤️', '🔥', '✨'];
 // ----------------------------
 
-// --- HTTP server for Render ---
 const PORT = process.env.PORT || 10000;
 http.createServer((req, res) => {
   res.writeHead(200);
@@ -35,12 +34,14 @@ async function startBot() {
     version,
     auth: state,
     logger: pino({ level: 'silent' }),
-    browser: ['Ubuntu', 'Chrome', '20.0.04']
+    browser: ['Ubuntu', 'Chrome', '20.0.04'],
+    // Important: don't ignore status broadcasts
+    shouldIgnoreJid: () => false
   });
 
   sock.ev.on('creds.update', saveCreds);
 
-  // Pairing code only (no QR)
+  // Pairing code only
   if (!sock.authState.creds.registered) {
     setTimeout(async () => {
       try {
@@ -67,29 +68,69 @@ async function startBot() {
     }
   });
 
-  // Auto-view statuses + react with friendly emojis
+  // Status handler — improved
   if (AUTO_VIEW_STATUS) {
-    sock.ev.on('messages.upsert', async ({ messages }) => {
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
       for (const msg of messages) {
         try {
-          if (msg.key.remoteJid === 'status@broadcast') {
-            await sock.readMessages([msg.key]);
+          // Detect status broadcast (personal status)
+          const isStatus =
+            msg.key.remoteJid === 'status@broadcast' ||
+            msg.key.remoteJid?.endsWith('@broadcast');
 
-            const emoji = FRIENDLY_EMOJIS[Math.floor(Math.random() * FRIENDLY_EMOJIS.length)];
-            await sock.sendMessage('status@broadcast', {
-              react: { text: emoji, key: msg.key }
-            });
+          if (!isStatus) continue;
 
-            console.log('Reacted to status:', emoji, 'from', msg.key.participant);
-          } else if (AUTO_READ_MESSAGES && !msg.key.fromMe) {
+          const participant = msg.key.participant || msg.key.remoteJid;
+          console.log('Status received from:', participant);
+
+          // 1. Mark as read (view)
+          try {
             await sock.readMessages([msg.key]);
+            console.log('✅ Viewed status from', participant);
+          } catch (e) {
+            console.error('Read error:', e.message);
+          }
+
+          // 2. Wait a moment, then react
+          await new Promise((r) => setTimeout(r, 1500));
+
+          const emoji = FRIENDLY_EMOJIS[Math.floor(Math.random() * FRIENDLY_EMOJIS.length)];
+
+          // 3. Send reaction — try with statusJidList first (v6 compatibility)
+          try {
+            await sock.sendMessage(
+              'status@broadcast',
+              { react: { text: emoji, key: msg.key } },
+              { statusJidList: [participant] }
+            );
+            console.log('✅ Reacted to status:', emoji, 'from', participant);
+          } catch (e1) {
+            console.error('React attempt 1 failed:', e1.message);
+            // Fallback: without statusJidList (v7+)
+            try {
+              await sock.sendMessage('status@broadcast', {
+                react: { text: emoji, key: msg.key }
+              });
+              console.log('✅ Reacted (fallback):', emoji, 'from', participant);
+            } catch (e2) {
+              console.error('React attempt 2 failed:', e2.message);
+            }
           }
         } catch (e) {
-          console.error('Status react error:', e.message);
+          console.error('Status handler error:', e.message);
         }
       }
     });
   }
+
+  // Also listen for status messages via 'messages.update' (some versions)
+  sock.ev.on('messages.update', async (updates) => {
+    for (const update of updates) {
+      if (update.key?.remoteJid === 'status@broadcast' && update.update?.message) {
+        console.log('Status update detected:', update.key.participant);
+      }
+    }
+  });
 
   return sock;
 }
